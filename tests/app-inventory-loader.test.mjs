@@ -2,6 +2,12 @@
 // browser DOM, native operation or large asset body is emulated.
 import test from 'node:test';import assert from 'node:assert/strict';
 const mib=1024*1024;
+test('preview modules require a same-origin window path before reading the catalog',async()=>{
+  const loader=await import('../active-system/assets/desktop/apps.mjs?preview-path');
+  for(const previewPrefix of ['https://example.invalid/','//example.invalid/','/app-previews/x/','/app-previews/'+ 'a'.repeat(32)+'/../',null]){
+    await assert.rejects(loader.loadApp('contracts',{previewPrefix}),/Invalid application preview path/);
+  }
+});
 function catalog(sizes){const files=Object.fromEntries(sizes.map((bytes,i)=>[i?i+'.wasm':'index.mjs',{bytes,sha256:'b'.repeat(64)}]));return{version:'codi-public-apps/2',hostAPI:2,apps:[{id:'budget-test',kind:'browser',bundleSHA256:'a'.repeat(64),sha256:'b'.repeat(64),path:'assets/desktop/apps/budget-test/'+'a'.repeat(64)+'/index.mjs',bytes:sizes[0],styles:[],files}]};}
 for(const [label,sizes,allowed]of [
  ['loft-sized',[1,256*mib,100*mib],true],

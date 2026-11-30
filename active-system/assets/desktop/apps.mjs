@@ -31,16 +31,18 @@ function loadStyle(url){
   }));
   return styles.get(url);
 }
-export async function loadApp(id){
+export async function loadApp(id,{previewPrefix=''}={}){
+  if(previewPrefix!==''&&(typeof previewPrefix!=='string'||!/^\/app-previews\/[0-9a-f]{32}\/$/.test(previewPrefix)))throw Error('Invalid application preview path');
   const item=(await catalog()).get(id);if(!item)throw Error('App is not in the public catalog');
-  if(!pending.has(id)){
-    const attempt=attempts.get(id)||0;attempts.set(id,attempt+1);
+  const key=previewPrefix+id;
+  if(!pending.has(key)){
+    const attempt=attempts.get(key)||0;attempts.set(key,attempt+1);
     // import.meta.url gives the mount prefix independently of document base tags.
-    const url=new URL('../../'+item.path,import.meta.url);if(attempt)url.searchParams.set('retry',String(attempt));
-    pending.set(id,(async()=>{
+    const url=new URL((previewPrefix||'../../')+item.path,import.meta.url);if(attempt)url.searchParams.set('retry',String(attempt));
+    pending.set(key,(async()=>{
       await Promise.all(item.styles.map(name=>loadStyle(new URL(name,url).href)));
       const module=await import(url.href);if(typeof module.mount!=='function')throw Error('App has no mount function');return module;
-    })().catch(error=>{pending.delete(id);throw error;}));
+    })().catch(error=>{pending.delete(key);throw error;}));
   }
-  return pending.get(id);
+  return pending.get(key);
 }
