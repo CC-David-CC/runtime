@@ -3,14 +3,15 @@ import {strictJson} from '../../network/strict-json.mjs';
 export {mountApp} from './app-instance.mjs';
 let registry;
 const pending=new Map(),attempts=new Map(),styles=new Map();
+const MAX_CATALOG_BYTES=3*1024*1024;
 const digest=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const safeFile=value=>typeof value==='string'&&/^(?:[a-zA-Z0-9_@+-][a-zA-Z0-9_@+.-]*\/)*[a-zA-Z0-9_@+-][a-zA-Z0-9_@+.-]*$/.test(value)&&!value.split('/').some(p=>p==='.'||p==='..');
 async function catalog(){
   registry??=(async()=>{
     const response=await fetch(new URL('apps.json',import.meta.url),{cache:'no-cache',credentials:'same-origin',redirect:'error'});
     if(!response.ok)throw Error('App catalog unavailable');
-    const text=await response.text();if(text.length>2097152)throw Error('App catalog too large');
-    const value=strictJson(text,{maxBytes:2097152,maxValues:65536});
+    const text=await response.text();if(text.length>MAX_CATALOG_BYTES)throw Error('App catalog too large');
+    const value=strictJson(text,{maxBytes:MAX_CATALOG_BYTES,maxValues:65536});
     if(value.version!=='codi-public-apps/2'||value.hostAPI!==2||!Array.isArray(value.apps)||value.apps.length>256)throw Error('Invalid app catalog');
     const result=new Map();
     for(const app of value.apps){
