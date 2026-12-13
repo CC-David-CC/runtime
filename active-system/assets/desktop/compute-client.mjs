@@ -4,7 +4,7 @@ const amount = value => number.format(BigInt(value)) + ' CC';
 
 export function computePriceText(quote) {
   const price = amount(quote.price);
-  if (!quote.canSubmit) return 'New GPU requests are paused. Price per request ' + price + '.';
+  if (!quote.canSubmit) return 'The server has paused new GPU requests. Price per request ' + price + '.';
   let text = 'Price per request ' + price + '.';
   if (quote.available !== undefined) {
     text += ' Available balance ' + amount(quote.available) + '.';
@@ -21,8 +21,6 @@ export function createComputeClient(storage, kind, signal) {
   const [operation, resource] = endpoints[kind];
   const owner = storage.signedInSubject();
   const key = 'webos-compute-request:' + owner + ':' + kind;
-  let lastId;
-  let retry;
 
   function valid() {
     signal.throwIfAborted();
@@ -30,25 +28,29 @@ export function createComputeClient(storage, kind, signal) {
   }
 
   function pending() {
-    return sessionStorage.getItem(key) ?? lastId;
+    if (signal.aborted || !owner || storage.signedInSubject() !== owner) return null;
+    return sessionStorage.getItem(key);
   }
 
   function clear(id) {
     if (pending() !== id) return;
-    lastId = undefined;
-    retry = undefined;
     sessionStorage.removeItem(key);
   }
 
   async function request(op, args) {
     valid();
-    const context = await storage.accountFileContext();
-    valid();
-    if (context.owner !== owner || !context.valid()) throw Error('Sign in again to use compute.');
-    const result = await context.files.request(op, args);
-    valid();
-    if (!context.valid()) throw Error('Sign in again to use compute.');
-    return result;
+    let context;
+    try {
+      context = await storage.accountFileContext();
+      valid();
+      if (context.owner !== owner || !context.valid()) throw Error('Sign in again to use compute.');
+      return await context.files.request(op, args);
+    } finally {
+      // Ignore even a late failure when this account no longer owns the window.
+      // A stale 404 or 429 must not clear the previous account's pending ID.
+      valid();
+      if (context && (context.owner !== owner || !context.valid())) throw Error('Sign in again to use compute.');
+    }
   }
 
   async function poll(id, progress) {
@@ -59,7 +61,7 @@ export function createComputeClient(storage, kind, signal) {
       } catch (error) {
         if (error.status === 404) {
           clear(id);
-          throw Error('The request did not reach the queue. Submit it again.');
+          throw Error('No job found. Check Ledger before you generate again.');
         }
         throw error;
       }
@@ -80,21 +82,15 @@ export function createComputeClient(storage, kind, signal) {
 
   async function submit(payload, progress) {
     valid();
-    let id = pending();
-    if (id && retry?.id !== id) return poll(id, progress);
-    if (!id) {
-      id = crypto.randomUUID();
-      sessionStorage.setItem(key, id);
-      lastId = id;
-      retry = {id, payload};
-    }
+    if (pending()) throw Error('A request is pending. Check the last request first.');
+    const id = crypto.randomUUID();
+    sessionStorage.setItem(key, id);
     try {
-      await request(operation, {resource, requestId: id, ...retry.payload});
+      await request(operation, {...payload, resource, requestId: id});
     } catch (error) {
       if (error.status === 429) clear(id);
       throw error;
     }
-    retry = undefined;
     return poll(id, progress);
   }
 
@@ -102,6 +98,12 @@ export function createComputeClient(storage, kind, signal) {
     quote: () => request('compute-price', {resource: 'compute', kind}),
     pending,
     submit,
-    resume: progress => retry ? submit(retry.payload, progress) : poll(pending(), progress),
+    // A status check must never submit work, including after a lost reply.
+    async resume(progress) {
+      valid();
+      const id = pending();
+      if (!id) throw Error('There is no pending request.');
+      return poll(id, progress);
+    },
   };
 }
