@@ -17,10 +17,10 @@ export function computePriceText(quote) {
   return text;
 }
 
-export function createComputeClient(storage, kind, signal) {
+export function createComputeClient(storage, kind, signal, scope='') {
   const [operation, resource] = endpoints[kind];
   const owner = storage.signedInSubject();
-  const key = 'webos-compute-request:' + owner + ':' + kind;
+  const key = 'webos-compute-request:' + owner + ':' + kind + scope;
 
   function valid() {
     signal.throwIfAborted();
