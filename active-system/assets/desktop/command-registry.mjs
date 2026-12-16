@@ -6,7 +6,7 @@ export function createCommandRegistry({currentSubject,currentSession}) {
  const aborted=Object.getOwnPropertyDescriptor(AbortSignal.prototype,'aborted').get;
  const staleDocument=()=>{const error=new DOMException('The selected document changed before command dispatch.','AbortError');Object.defineProperty(error,'code',{value:'STALE_DOCUMENT',enumerable:true});return error;};
  const key=(windowId,command)=>windowId+'\0'+command;
- function scope({windowId,appId,owner,isOpen}){
+ function scope({windowId,appId,owner,isOpen,guardDocumentResults=false}){
   if(typeof windowId!=='string'||!windowId||typeof appId!=='string'||!appId||typeof owner!=='string'||!owner||typeof isOpen!=='function')throw TypeError('A window, app and account are required.');
   let binding=null;
   function readDocument(){
@@ -23,7 +23,7 @@ export function createCommandRegistry({currentSubject,currentSession}) {
    if(!descriptor||typeof descriptor.id!=='string'||!/^[a-z][a-z0-9-]{0,63}$/.test(descriptor.id)||typeof descriptor.description!=='string'||!descriptor.description||descriptor.description.length>512||typeof handler!=='function')throw TypeError('Invalid command registration.');
    const name=key(windowId,descriptor.id);if(entries.has(name))throw Error('Command already registered for this window.');
    let parameters;try{const text=JSON.stringify(descriptor.parameters??{});if(text.length>4096)throw Error('too large');parameters=JSON.parse(text);}catch{throw TypeError('Invalid command parameters description.');}
-   const entry={windowId,appId,owner,isOpen,readDocument,ownsDocument:state=>binding===state.binding&&!aborted.call(state.signal),descriptor:Object.freeze({id:descriptor.id,description:descriptor.description,parameters}),handler};entries.set(name,entry);
+   const entry={windowId,appId,owner,isOpen,guardDocumentResults,readDocument,ownsDocument:state=>binding===state.binding&&!aborted.call(state.signal),descriptor:Object.freeze({id:descriptor.id,description:descriptor.description,parameters}),handler};entries.set(name,entry);
    return ()=>{if(entries.get(name)===entry)entries.delete(name);};
   }});
  }
@@ -51,12 +51,22 @@ export function createCommandRegistry({currentSubject,currentSession}) {
   if(guarded&&(!current||current.token!==expected||current.binding!==before.binding||current.signal!==before.signal||!entry.ownsDocument(current)))throw staleDocument();
   if(cancelled())throw cancelError();
   const result=await entry.handler(safeArgs,Object.freeze({signal}));
-  if(cancelled()||currentSession()!==session||entries.get(key(windowId,command))!==entry||!accessible(entry)){
-   const error=cancelled()?cancelError():Error('The account or window changed while the command was running.');
+  // Read before checking session/registration again. A binding reader can reenter its host.
+  // Legacy scopes that intentionally change document and return a new binding keep that contract.
+  const protect=entry.guardDocumentResults&&guarded;
+  const after=protect?entry.readDocument():null;
+  const changed=protect&&(!after||after.binding!==before.binding||after.signal!==before.signal||
+    after.token!==expected||!entry.ownsDocument(after));
+  const invalid=cancelled()||currentSession()!==session||entries.get(key(windowId,command))!==entry||!accessible(entry);
+  if(changed||invalid){
+   const error=cancelled()?cancelError():changed?staleDocument():Error('The account or window changed while the command was running.');
    // Preserve an explicit publication outcome without returning a stale
    // model/file payload across an account or window lifetime boundary.
    const marker=result!==null&&typeof result==='object'?Object.getOwnPropertyDescriptor(result,'committed'):null;
-   if(marker&&Object.hasOwn(marker,'value')&&marker.value===true)Object.defineProperty(error,'committed',{value:true,enumerable:true});
+   if(marker&&Object.hasOwn(marker,'value')&&marker.value===true){
+    if(changed&&!invalid)return Object.freeze({committed:true});
+    Object.defineProperty(error,'committed',{value:true,enumerable:true});
+   }
    throw error;
   }
   return result;
