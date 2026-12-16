@@ -83,10 +83,15 @@ for(const id of selected){
           if(!['import-statement','dynamic-import','require-call'].includes(args.kind))return undefined;
           const resolved=await api.resolve(args.path,{resolveDir:args.resolveDir,kind:'url-token'});
           if(resolved.errors.length)return {errors:resolved.errors};
-          const file=await regular(resolved.path,[source,...dependencyRoots]);return {path:file,namespace:'codi-asset-url'};
+          const file=await regular(resolved.path,[source,...dependencyRoots]);
+          // esbuild prints virtual module identifiers in the public bundle.
+          // Keep the physical path in the plugin, including for worker imports.
+          const local=under(file,source),root=local?source:dependencies;
+          const id=(local?'apps/':'packages/')+path.relative(root,file).split(path.sep).join('/');
+          return {path:id,namespace:'codi-asset-url',pluginData:{file}};
         });
         api.onLoad({filter:/.*/,namespace:'codi-asset-url'},async args=>{
-          const bytes=await readFile(args.path),digest=hash(bytes),name='media/'+digest+path.extname(args.path);
+          const bytes=await readFile(args.pluginData.file),digest=hash(bytes),name='media/'+digest+path.extname(args.path);
           const marker='__CODI_ASSET_'+digest+'__';importedAssets.set(marker,{name,bytes});
           return {contents:'export default new URL('+JSON.stringify(marker)+',import.meta.url).href;',loader:'js'};
         });
