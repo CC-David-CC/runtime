@@ -30,11 +30,15 @@ export function createCommandRegistry({currentSubject,currentSession}) {
  const accessible=entry=>entry.owner===currentSubject()&&entry.isOpen();
  function list(){return [...entries.values()].filter(accessible).map(entry=>{const {windowId,appId,descriptor}=entry,documentToken=entry.readDocument()?.token??null;return{windowId,appId,...descriptor,parameters:JSON.parse(JSON.stringify(descriptor.parameters)),argumentMaxBytes:COMMAND_ARGUMENT_MAX_BYTES,...(documentToken?{documentToken}:{})};});}
  async function execute(input={}){
-  if(!input||typeof input!=='object'||Array.isArray(input)||Reflect.ownKeys(input).some(k=>typeof k!=='string'||!['windowId','command','args','expectedDocumentToken'].includes(k)))throw TypeError('Expected own command request data.');
+  if(!input||typeof input!=='object'||Array.isArray(input)||Reflect.ownKeys(input).some(k=>typeof k!=='string'||!['windowId','command','args','expectedDocumentToken','signal'].includes(k)))throw TypeError('Expected own command request data.');
   const request={};for(const k of Reflect.ownKeys(input)){const d=Object.getOwnPropertyDescriptor(input,k);if(!d?.enumerable||!Object.hasOwn(d,'value'))throw TypeError('Command request fields must be own data.');request[k]=d.value;}
-  const {windowId,command,args}=request,guarded=Object.hasOwn(request,'expectedDocumentToken'),expected=request.expectedDocumentToken;
+  const {windowId,command,args,signal}=request,guarded=Object.hasOwn(request,'expectedDocumentToken'),expected=request.expectedDocumentToken;
   if(typeof windowId!=='string'||typeof command!=='string')throw TypeError('A window and command are required.');
   if(guarded&&(typeof expected!=='string'||!expected||expected.length>256))throw TypeError('Expected an opaque document token.');
+  // Never trust a duck-typed signal or its own "aborted" getter.
+  const cancelled=()=>signal!==undefined && aborted.call(signal);
+  const cancelError=()=>new DOMException('Command cancelled.','AbortError');
+  if(cancelled())throw cancelError();
   const entry=entries.get(key(windowId,command));if(!entry||!accessible(entry))throw Error('Command is unavailable for this account or window.');
   const session=currentSession();if(!session)throw Error('Command requires an active session.');
   const before=entry.readDocument();if(guarded&&(!before||before.token!==expected))throw staleDocument();
@@ -45,9 +49,10 @@ export function createCommandRegistry({currentSubject,currentSession}) {
   const current=entry.readDocument();
   if(currentSession()!==session||entries.get(key(windowId,command))!==entry||!accessible(entry))throw Error('The account or window changed before command dispatch.');
   if(guarded&&(!current||current.token!==expected||current.binding!==before.binding||current.signal!==before.signal||!entry.ownsDocument(current)))throw staleDocument();
-  const result=await entry.handler(safeArgs);
-  if(currentSession()!==session||entries.get(key(windowId,command))!==entry||!accessible(entry)){
-   const error=Error('The account or window changed while the command was running.');
+  if(cancelled())throw cancelError();
+  const result=await entry.handler(safeArgs,Object.freeze({signal}));
+  if(cancelled()||currentSession()!==session||entries.get(key(windowId,command))!==entry||!accessible(entry)){
+   const error=cancelled()?cancelError():Error('The account or window changed while the command was running.');
    // Preserve an explicit publication outcome without returning a stale
    // model/file payload across an account or window lifetime boundary.
    const marker=result!==null&&typeof result==='object'?Object.getOwnPropertyDescriptor(result,'committed'):null;
